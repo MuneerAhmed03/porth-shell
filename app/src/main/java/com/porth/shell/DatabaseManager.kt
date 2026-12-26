@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.database.sqlite.SQLiteQuery
 import android.database.sqlite.SQLiteStatement
+import android.database.sqlite.SQLiteProgram
+import android.database.sqlite.SQLiteConstraintException
 import android.util.Base64
 import com.porth.shell.enums.DrizzleMethod
 import com.porth.shell.enums.DrizzleResultType
@@ -17,6 +19,7 @@ import org.json.JSONObject
 
 class DatabaseManager(context: Context) {
     private sealed class SqlParam {
+        class Blob(val bytes: ByteArray) : SqlParam()
         data object NullValue : SqlParam()
         data class TextValue(val value: String) : SqlParam()
         data class LongValue(val value: Long) : SqlParam()
@@ -25,6 +28,8 @@ class DatabaseManager(context: Context) {
     }
 
     private val helper = object : SQLiteOpenHelper(context, "porth.db", null, 1) {
+        override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
+
         override fun onCreate(db: SQLiteDatabase) {
 
         }
@@ -63,6 +68,11 @@ class DatabaseManager(context: Context) {
             block()
         } catch (e: Exception) {
             JSONObject()
+                .put("code", when (e) {
+                    is SQLiteConstraintException -> "CONSTRAINT"
+                    is IllegalArgumentException -> "INVALID_PARAMETER"
+                    else -> "SQL_ERROR"
+                })
                 .put("error", e.message ?: "unknown error")
                 .toString()
         }
@@ -116,7 +126,7 @@ class DatabaseManager(context: Context) {
             val rowId = if (changes > 0) queryLastInsertRowid() else 0
             JSONObject()
                 .put("changes", changes)
-                .put("lastInsertRowid", rowId)
+                .put("lastInsertRowid", encodeInteger(rowId))
                 .toString()
         }
 
@@ -167,6 +177,11 @@ class DatabaseManager(context: Context) {
 
     private fun parseParamValue(value: Any, index: Int): SqlParam {
         return when (value) {
+            is JSONObject -> when {
+                value.has("blob") -> SqlParam.Blob(Base64.decode(value.getString("blob"), Base64.NO_WRAP))
+                value.has("integer") -> SqlParam.LongValue(value.getString("integer").toLong())
+                else -> throw IllegalArgumentException("Unsupported SQL parameter type at index $index")
+            }
             is String -> SqlParam.TextValue(value)
             is Boolean -> SqlParam.BoolValue(value)
             is Int -> SqlParam.LongValue(value.toLong())
@@ -187,7 +202,7 @@ class DatabaseManager(context: Context) {
     ): Cursor {
         return db.rawQueryWithFactory(
             { _: SQLiteDatabase, driver: SQLiteCursorDriver, editTable: String?, query: SQLiteQuery ->
-                bindQueryParams(query, params)
+                bindStatementParams(query, params)
                 SQLiteCursor(driver, editTable, query)
             },
             sql,
@@ -197,12 +212,13 @@ class DatabaseManager(context: Context) {
     }
 
     private fun bindStatementParams(
-        statement: SQLiteStatement,
+        statement: SQLiteProgram,
         params: List<SqlParam>
     ) {
         params.forEachIndexed { index, param ->
             val bindIndex = index + 1
             when (param) {
+                is SqlParam.Blob -> statement.bindBlob(bindIndex, param.bytes)
                 SqlParam.NullValue -> statement.bindNull(bindIndex)
                 is SqlParam.TextValue -> statement.bindString(bindIndex, param.value)
                 is SqlParam.LongValue -> statement.bindLong(bindIndex, param.value)
@@ -212,21 +228,9 @@ class DatabaseManager(context: Context) {
         }
     }
 
-    private fun bindQueryParams(query: SQLiteQuery, params: List<SqlParam>) {
-        params.forEachIndexed { index, param ->
-            val bindIndex = index + 1
-            when (param) {
-                SqlParam.NullValue -> query.bindNull(bindIndex)
-                is SqlParam.TextValue -> query.bindString(bindIndex, param.value)
-                is SqlParam.LongValue -> query.bindLong(bindIndex, param.value)
-                is SqlParam.DoubleValue -> query.bindDouble(bindIndex, param.value)
-                is SqlParam.BoolValue -> query.bindLong(bindIndex, if (param.value) 1L else 0L)
-            }
-        }
-    }
-
     private fun SqlParam.toSqlArg(): Any? {
         return when (this) {
+            is SqlParam.Blob -> bytes
             SqlParam.NullValue -> null
             is SqlParam.TextValue -> value
             is SqlParam.LongValue -> value
@@ -235,12 +239,26 @@ class DatabaseManager(context: Context) {
         }
     }
 
+    private fun encodeInteger(value: Long): Any =
+        if (value in -9007199254740991L..9007199254740991L) value
+        else JSONObject().put("integer", value.toString())
+
+    fun resetTransaction() {
+        val db = helper.writableDatabase
+        while (db.inTransaction()) db.endTransaction()
+    }
+
+    fun close() {
+        resetTransaction()
+        helper.close()
+    }
+
     private fun cursorValue(cursor: Cursor, columnIndex: Int): Any {
         return when (cursor.getType(columnIndex)) {
             Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
-            Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(columnIndex)
+            Cursor.FIELD_TYPE_INTEGER -> encodeInteger(cursor.getLong(columnIndex))
             Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(columnIndex)
-            Cursor.FIELD_TYPE_BLOB -> Base64.encodeToString(cursor.getBlob(columnIndex), Base64.NO_WRAP)
+            Cursor.FIELD_TYPE_BLOB -> JSONObject().put("blob", Base64.encodeToString(cursor.getBlob(columnIndex), Base64.NO_WRAP))
             else -> cursor.getString(columnIndex)
         }
     }

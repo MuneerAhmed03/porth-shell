@@ -38,6 +38,7 @@ class DatabaseManagerInstrumentedTest {
 
     @After
     fun tearDown() {
+        manager.close()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("porth.db")
     }
@@ -313,5 +314,20 @@ class DatabaseManagerInstrumentedTest {
 
         val arrayError = JSONObject(manager.query("SELECT ?", "[[1]]", "all")).getString("error")
         assertTrue(arrayError.contains("Unsupported SQL parameter type at index 0"))
+    }
+
+    @Test
+    fun transactionsPreserveTypedValuesAndEnforceReferences() {
+        manager.query("CREATE TABLE child(parent INTEGER REFERENCES typed_values(id))", null, "exec")
+        val failure = JSONObject(manager.query("INSERT INTO child VALUES (9)", null, "insert"))
+        assertEquals("CONSTRAINT", failure.getString("code"))
+        manager.query("BEGIN IMMEDIATE", null, "exec")
+        val params = """[{"integer":"9223372036854775807"},{"blob":"AP8="}]"""
+        manager.query("INSERT INTO typed_values(id,optional) VALUES (?,?)", params, "insert")
+        val row = JSONArray(manager.query("SELECT id, optional FROM typed_values", null, "all")).getJSONObject(0)
+        assertEquals("9223372036854775807", row.getJSONObject("id").getString("integer"))
+        assertEquals("AP8=", row.getJSONObject("optional").getString("blob"))
+        manager.resetTransaction()
+        assertEquals("[]", manager.query("SELECT * FROM typed_values", null, "all"))
     }
 }

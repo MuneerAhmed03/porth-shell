@@ -1,6 +1,11 @@
 package com.porth.shell
 
 import android.app.AlertDialog
+import android.os.Message
+import android.webkit.JsPromptResult
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.widget.EditText
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +20,7 @@ import androidx.activity.result.ActivityResultLauncher
 internal class ShellWebChromeClient(
     private val dialogContext: Context,
     private val fileChooserLauncher: ActivityResultLauncher<Intent>,
+    private val navigate: (Uri) -> Unit,
     private val debugLogging: Boolean,
 ) : WebChromeClient() {
 
@@ -25,6 +31,43 @@ internal class ShellWebChromeClient(
         val callback = filePathCallback
         filePathCallback = null
         callback?.onReceiveValue(uris)
+    }
+
+    override fun onJsPrompt(view: WebView, url: String?, message: String?, defaultValue: String?, result: JsPromptResult): Boolean {
+        val input = EditText(dialogContext).apply {
+            setText(defaultValue.orEmpty())
+            selectAll()
+        }
+        AlertDialog.Builder(dialogContext)
+            .setMessage(message)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm(input.text.toString()) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+            .setOnCancelListener { result.cancel() }
+            .show()
+        return true
+    }
+
+    override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+        if (!isUserGesture) return false
+        val popup = WebView(dialogContext)
+        var closed = false
+        fun close() {
+            if (closed) return
+            closed = true
+            popup.destroy()
+        }
+        popup.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!closed && request.isForMainFrame) navigate(request.url)
+                view.post { close() }
+                return true
+            }
+        }
+        (resultMsg.obj as WebView.WebViewTransport).webView = popup
+        resultMsg.sendToTarget()
+        view.postDelayed({ close() }, 10000)
+        return true
     }
 
     override fun onJsAlert(

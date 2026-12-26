@@ -3,6 +3,9 @@ package com.porth.shell
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
+import android.net.Uri
+import android.widget.Toast
+import java.net.URI
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -23,6 +26,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var splashView: View
     private lateinit var webChromeClient: ShellWebChromeClient
+
+    private lateinit var bridge: AndroidBridge
+    private var pendingFile: ByteArray? = null
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val bytes = pendingFile
+        pendingFile = null
+        if (uri != null && bytes != null) Thread {
+            runCatching { checkNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) } }
+                .onFailure { runOnUiThread { Toast.makeText(this, "Save failed", Toast.LENGTH_SHORT).show() } }
+        }.start()
+    }
+
+    private fun openExternal(uri: Uri) {
+        if (uri.scheme !in setOf("https", "http", "tel", "mailto")) return
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -59,6 +78,7 @@ class MainActivity : AppCompatActivity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 @Suppress("DEPRECATION")
                 databaseEnabled = true
+                setSupportMultipleWindows(true)
                 setSupportZoom(false)
                 builtInZoomControls = false
                 displayZoomControls = false
@@ -76,13 +96,19 @@ class MainActivity : AppCompatActivity() {
 
         val storageManager = StorageManager(applicationContext)
         val databaseManager = DatabaseManager(applicationContext)
-        webView.addJavascriptInterface(
-            AndroidBridge(storageManager, databaseManager),
-            "AndroidBridge",
-        )
-
         val devUrl = resolveDevUrl()
         val policy = NavigationPolicy(devUrl)
+        val downloads = Downloads(this) { name, bytes ->
+            runOnUiThread {
+                if (pendingFile == null && !isDestroyed) {
+                    pendingFile = bytes
+                    saveFile.launch(name)
+                }
+            }
+        }
+        bridge = AndroidBridge(storageManager, databaseManager, downloads)
+        bridge.attach(webView, policy)
+        downloads.attach(webView, policy)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -91,13 +117,8 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = ShellWebViewClient(
             assetLoader = assetLoader,
             policy = policy,
-            openExternal = { url ->
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, url))
-                } catch (_: Exception) {
-                }
-            },
-            onPageStarted = { splashView.visibility = View.VISIBLE },
+            openExternal = ::openExternal,
+            onPageStarted = { bridge.reset(); splashView.visibility = View.VISIBLE },
             onPageFinished = { splashView.visibility = View.GONE },
             onMainFrameError = { message -> showInlineError(message) },
         )
@@ -105,6 +126,10 @@ class MainActivity : AppCompatActivity() {
         webChromeClient = ShellWebChromeClient(
             dialogContext = this,
             fileChooserLauncher = fileChooserLauncher,
+            navigate = { url ->
+                val trusted = runCatching { policy.isAllowedNavigation(URI(url.toString())) }.getOrDefault(false)
+                if (trusted) webView.loadUrl(url.toString()) else openExternal(url)
+            },
             debugLogging = BuildConfig.DEBUG || BuildConfig.PORTH_WEBVIEW_DEBUG,
         )
         webView.webChromeClient = webChromeClient
@@ -140,6 +165,7 @@ class MainActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             webView.destroy()
         }
+        if (::bridge.isInitialized) bridge.close()
         super.onDestroy()
     }
 

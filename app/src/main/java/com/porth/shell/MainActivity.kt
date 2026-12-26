@@ -27,6 +27,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splashView: View
     private lateinit var webChromeClient: ShellWebChromeClient
 
+    private var pendingPermission: ((Boolean) -> Unit)? = null
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val respond = pendingPermission
+        pendingPermission = null
+        respond?.invoke(granted)
+    }
+
+    private fun requestPermission(name: String, respond: (Boolean) -> Unit) {
+        if (pendingPermission != null || name !in resources.getStringArray(R.array.porth_permissions)) {
+            respond(false)
+            return
+        }
+        pendingPermission = respond
+        permissionLauncher.launch("android.permission.$name")
+    }
+
     private lateinit var bridge: AndroidBridge
     private var pendingFile: ByteArray? = null
     private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -106,7 +122,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        bridge = AndroidBridge(storageManager, databaseManager, downloads)
+        bridge = AndroidBridge(storageManager, databaseManager, downloads, ::requestPermission)
         bridge.attach(webView, policy)
         downloads.attach(webView, policy)
 
@@ -155,7 +171,26 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl(devUrl ?: ShellUrls.INDEX_URL)
+        webView.loadUrl(launchUrl(intent, devUrl))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW) webView.loadUrl(launchUrl(intent, resolveDevUrl()))
+    }
+
+    private fun launchUrl(intent: Intent, devUrl: String?): String {
+        val base = devUrl ?: ShellUrls.INDEX_URL
+        val link = intent.data ?: return base
+        if (intent.action != Intent.ACTION_VIEW || !link.isHierarchical) return base
+        val origins = resources.getStringArray(R.array.porth_deeplinks)
+        val scheme = "${link.scheme}://"
+        if (scheme !in origins && scheme + link.host !in origins) return base
+        // Treat all incoming links as data. Never load an external origin.
+        val route = listOfNotNull(link.host, link.encodedPath?.trimStart('/'))
+            .filter { it.isNotBlank() }.joinToString("/")
+        return "$base#/$route" + (link.encodedQuery?.let { "?$it" } ?: "")
     }
 
     override fun onDestroy() {

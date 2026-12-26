@@ -163,6 +163,8 @@ EOF
       > "${shell_dir}/app/src/main/assets/porth-config.json"
   fi
 
+  python3 "${shell_dir}/builder/identity.py" "$METADATA_PATH" "${shell_dir}/app/src/main"
+
   printf "sdk.dir=%s\n" "${ANDROID_SDK_ROOT}" > "${shell_dir}/local.properties"
 
   (

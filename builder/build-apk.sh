@@ -191,12 +191,16 @@ EOF
 
   # Consume secrets only after Gradle finishes. Never include them in the
   # mounted project, build metadata, environment or process arguments.
-  umask 077
-  IFS= read -r signing || err "Signing input missing. Update porth-cli."
-  jq -er '.data' <<< "$signing" | base64 -d > "$keystore_path"
-  jq -er '.storePassword' <<< "$signing" > "$build_root/store.pass"
-  jq -er '.keyPassword' <<< "$signing" > "$build_root/key.pass"
-  unset signing
+  # Scope the private umask to the secret files. On Docker Desktop the
+  # bind-mounted APK belongs to the host user and must remain readable by
+  # the container's verification process.
+  (
+    umask 077
+    IFS= read -r signing || err "Signing input missing. Update porth-cli."
+    jq -er '.data' <<< "$signing" | base64 -d > "$keystore_path"
+    jq -er '.storePassword' <<< "$signing" > "$build_root/store.pass"
+    jq -er '.keyPassword' <<< "$signing" > "$build_root/key.pass"
+  )
   apksigner sign \
     --ks "$keystore_path" \
     ${ks_type:+--ks-type "$ks_type"} \

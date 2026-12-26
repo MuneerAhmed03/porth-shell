@@ -153,7 +153,7 @@ EOF
       cat > "${shell_dir}/app/src/main/res/xml/network_security_config.xml" <<EOF
 <network-security-config>
   <base-config cleartextTrafficPermitted="false" />
-  <domain-config cleartextTrafficPermitted="true"><domain>${BASH_REMATCH[1]}</domain></domain-config>
+  <domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">${BASH_REMATCH[1]}</domain></domain-config>
 </network-security-config>
 EOF
     elif [[ "$dev_url" != https://* ]]; then

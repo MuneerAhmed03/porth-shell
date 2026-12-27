@@ -330,4 +330,24 @@ class DatabaseManagerInstrumentedTest {
         manager.resetTransaction()
         assertEquals("[]", manager.query("SELECT * FROM typed_values", null, "all"))
     }
+
+    @Test
+    fun batchReturnsRowsAndRollsBackAsAUnit() {
+        val insert = JSONObject().put("sql", "INSERT INTO typed_values(id) VALUES (7)")
+        val read = JSONObject().put("sql", "SELECT id FROM typed_values").put("method", "get")
+        val failed = manager.batch(JSONArray().put(insert).put(insert))
+        assertEquals("CONSTRAINT", JSONObject(failed).getString("code"))
+        assertEquals("[]", manager.query("SELECT * FROM typed_values", null, "all"))
+        val rows = JSONArray(manager.batch(JSONArray().put(insert).put(read)))
+        assertEquals(7, rows.getJSONObject(1).getJSONArray("rows").getInt(0))
+        manager.resetTransaction()
+        assertEquals(1, JSONArray(manager.query("SELECT id FROM typed_values", null, "all")).length())
+    }
+
+    @Test
+    fun batchDoesNotAllowAnEarlyCommit() {
+        val batch = JSONArray("""[{"sql":"INSERT INTO typed_values(id) VALUES (8)"},{"sql":"COMMIT"}]""")
+        assertEquals("INVALID_PARAMETER", JSONObject(manager.batch(batch)).getString("code"))
+        assertEquals("[]", manager.query("SELECT id FROM typed_values", null, "all"))
+    }
 }

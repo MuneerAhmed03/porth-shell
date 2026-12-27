@@ -2,6 +2,8 @@ package com.porth.shell
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import androidx.appcompat.app.AlertDialog
+import androidx.webkit.WebViewFeature
 import android.os.Bundle
 import android.net.Uri
 import android.widget.Toast
@@ -72,6 +74,15 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         supportActionBar?.hide()
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            AlertDialog.Builder(this)
+                .setMessage("Update Android System WebView or Chrome, then retry.")
+                .setPositiveButton("Retry") { _, _ -> recreate() }
+                .setNegativeButton("Close") { _, _ -> finish() }
+                .setOnCancelListener { finish() }
+                .show()
+            return
+        }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG || BuildConfig.PORTH_WEBVIEW_DEBUG)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -194,13 +205,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::bridge.isInitialized) bridge.close()
         if (::webChromeClient.isInitialized) {
-            webChromeClient.finishFileChooser(null)
+            webChromeClient.close()
         }
         if (::webView.isInitialized) {
             webView.destroy()
         }
-        if (::bridge.isInitialized) bridge.close()
         super.onDestroy()
     }
 

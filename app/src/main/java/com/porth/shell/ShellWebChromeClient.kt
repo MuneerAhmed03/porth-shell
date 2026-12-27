@@ -2,6 +2,8 @@ package com.porth.shell
 
 import android.app.AlertDialog
 import android.os.Message
+import android.os.Handler
+import android.os.Looper
 import android.webkit.JsPromptResult
 import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
@@ -48,25 +50,39 @@ internal class ShellWebChromeClient(
         return true
     }
 
+    private val main = Handler(Looper.getMainLooper())
+    private val popups = mutableSetOf<Runnable>()
+
+    fun close() {
+        finishFileChooser(null)
+        popups.toList().forEach { it.run() }
+    }
+
     override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
         if (!isUserGesture) return false
         val popup = WebView(dialogContext)
-        var closed = false
-        fun close() {
-            if (closed) return
-            closed = true
-            popup.destroy()
+        val cleanup = object : Runnable {
+            override fun run() {
+                if (!popups.remove(this)) return
+                main.removeCallbacks(this)
+                popup.destroy()
+            }
         }
+        popups.add(cleanup)
         popup.webViewClient = object : WebViewClient() {
+            private var handled = false
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (!closed && request.isForMainFrame) navigate(request.url)
-                view.post { close() }
+                if (!handled && request.isForMainFrame && cleanup in popups) {
+                    handled = true
+                    main.post(cleanup)
+                    navigate(request.url)
+                }
                 return true
             }
         }
+        main.postDelayed(cleanup, 10_000)
         (resultMsg.obj as WebView.WebViewTransport).webView = popup
         resultMsg.sendToTarget()
-        view.postDelayed({ close() }, 10000)
         return true
     }
 

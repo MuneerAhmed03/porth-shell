@@ -2,6 +2,7 @@ package com.porth.shell
 
 import android.content.Context
 import android.database.Cursor
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteCursorDriver
 import android.database.sqlite.SQLiteDatabase
@@ -39,6 +40,9 @@ class DatabaseManager(context: Context) {
         }
     }
 
+    private val connection = lazy { helper.writableDatabase }
+    private val database by connection
+
     @Synchronized
     fun query(sql: String, paramsJson: String?, mode: String): String =
         executeResponse {
@@ -54,14 +58,48 @@ class DatabaseManager(context: Context) {
     @Synchronized
     fun queryRaw(sql: String, paramsJson: String?, method: String): String =
         executeResponse {
-            val params = parseParams(paramsJson)
-            when (DrizzleMethod.fromBridge(method)) {
-                DrizzleMethod.RUN -> executeRawRun(sql, params)
-                DrizzleMethod.ALL, DrizzleMethod.VALUES ->
-                    executeRawRows(sql, params, DrizzleResultType.MULTIPLE_ROWS)
-                DrizzleMethod.GET -> executeRawRows(sql, params, DrizzleResultType.FIRST_ROW)
-            }
+            rawResult(sql, parseParams(paramsJson), method)
         }
+
+    private fun rawResult(sql: String, params: List<SqlParam>, method: String): String =
+        when (DrizzleMethod.fromBridge(method)) {
+            DrizzleMethod.RUN -> executeRawRun(sql, params)
+            DrizzleMethod.ALL, DrizzleMethod.VALUES ->
+                executeRawRows(sql, params, DrizzleResultType.MULTIPLE_ROWS)
+            DrizzleMethod.GET -> executeRawRows(sql, params, DrizzleResultType.FIRST_ROW)
+        }
+
+    // One worker invocation owns every statement including commit. Navigation
+    // cleanup can run before or after this invocation, never between statements.
+    @Synchronized
+    fun batch(statements: JSONArray): String = executeResponse {
+        check(!database.inTransaction()) { "Another transaction is active" }
+        val results = JSONArray()
+        database.beginTransaction()
+        try {
+            for (index in 0 until statements.length()) {
+                val statement = statements.getJSONObject(index)
+                val sql = statement.getString("sql")
+                requireDataStatement(sql)
+                val params = parseParams(statement.optString("params", "[]"))
+                val result = rawResult(sql, params, statement.optString("method", "run"))
+                results.put(JSONObject(result))
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        results.toString()
+    }
+
+    internal fun requireDataStatement(sql: String) {
+        when (DatabaseUtils.getSqlStatementType(sql)) {
+            DatabaseUtils.STATEMENT_BEGIN, DatabaseUtils.STATEMENT_COMMIT, DatabaseUtils.STATEMENT_ABORT ->
+                throw IllegalArgumentException("Use transaction() for transaction boundaries")
+        }
+    }
+
+    internal fun inTransaction() = connection.isInitialized() && database.inTransaction()
 
     private fun executeResponse(block: () -> String): String =
         try {
@@ -78,7 +116,7 @@ class DatabaseManager(context: Context) {
         }
 
     private fun executeRows(sql: String, params: List<SqlParam>): String {
-        queryWithTypedParams(helper.writableDatabase, sql, params).use { cursor ->
+        queryWithTypedParams(database, sql, params).use { cursor ->
             val rows = JSONArray()
             while (cursor.moveToNext()) {
                 val row = JSONObject()
@@ -93,7 +131,7 @@ class DatabaseManager(context: Context) {
     }
 
     private fun executeRawRows(sql: String, params: List<SqlParam>, resultType: DrizzleResultType): String {
-        queryWithTypedParams(helper.writableDatabase, sql, params).use { cursor ->
+        queryWithTypedParams(database, sql, params).use { cursor ->
             val rows = JSONArray()
             while (cursor.moveToNext()) {
                 rows.put(cursorRow(cursor))
@@ -131,7 +169,7 @@ class DatabaseManager(context: Context) {
         }
 
     private fun queryLastInsertRowid(): Long {
-        queryWithTypedParams(helper.writableDatabase, "SELECT last_insert_rowid()", emptyList()).use { cursor ->
+        queryWithTypedParams(database, "SELECT last_insert_rowid()", emptyList()).use { cursor ->
             return if (cursor.moveToFirst()) cursor.getLong(0) else 0
         }
     }
@@ -140,17 +178,17 @@ class DatabaseManager(context: Context) {
         sql: String,
         params: List<SqlParam>,
         block: SQLiteStatement.() -> T,
-    ): T = helper.writableDatabase.compileStatement(sql).use { statement ->
+    ): T = database.compileStatement(sql).use { statement ->
         bindStatementParams(statement, params)
         statement.block()
     }
 
     private fun executeExec(sql: String, params: List<SqlParam>): String {
         if (params.isEmpty()) {
-            helper.writableDatabase.execSQL(sql)
+            database.execSQL(sql)
         } else {
             val bindArgs = params.map { it.toSqlArg() }.toTypedArray()
-            helper.writableDatabase.execSQL(sql, bindArgs)
+            database.execSQL(sql, bindArgs)
         }
         return JSONObject()
             .put("changes", 0)
@@ -178,8 +216,8 @@ class DatabaseManager(context: Context) {
     private fun parseParamValue(value: Any, index: Int): SqlParam {
         return when (value) {
             is JSONObject -> when {
-                value.has("blob") -> SqlParam.Blob(Base64.decode(value.getString("blob"), Base64.NO_WRAP))
-                value.has("integer") -> SqlParam.LongValue(value.getString("integer").toLong())
+                value.length() == 1 && value.opt("blob") is String -> SqlParam.Blob(Base64.decode(value.getString("blob"), Base64.NO_WRAP))
+                value.length() == 1 && value.opt("integer") is String -> SqlParam.LongValue(value.getString("integer").toLong())
                 else -> throw IllegalArgumentException("Unsupported SQL parameter type at index $index")
             }
             is String -> SqlParam.TextValue(value)
@@ -243,11 +281,12 @@ class DatabaseManager(context: Context) {
         if (value in -9007199254740991L..9007199254740991L) value
         else JSONObject().put("integer", value.toString())
 
+    @Synchronized
     fun resetTransaction() {
-        val db = helper.writableDatabase
-        while (db.inTransaction()) db.endTransaction()
+        while (inTransaction()) database.endTransaction()
     }
 
+    @Synchronized
     fun close() {
         resetTransaction()
         helper.close()

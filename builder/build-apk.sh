@@ -169,10 +169,11 @@ EOF
 
   (
     cd "$shell_dir"
-    ./gradlew --no-daemon clean :app:assembleRelease </dev/null >/tmp/porth-gradle-build.log 2>&1 || {
-      cat /tmp/porth-gradle-build.log >&2
-      err "Gradle build failed."
-    }
+    cache_flag=--no-build-cache
+    if [[ -n "${PORTH_BUILD_CACHE_DIR:-}" ]]; then
+      cache_flag=--build-cache
+    fi
+    ./gradlew --no-daemon --console=plain "$cache_flag" clean :app:assembleRelease </dev/null || err "Gradle build failed."
   )
 
   local unsigned_apk aligned_apk final_apk

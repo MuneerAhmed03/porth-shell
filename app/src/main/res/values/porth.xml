@@ -1,0 +1,4 @@
+<resources>
+    <string-array name="porth_permissions" />
+    <string-array name="porth_deeplinks" />
+</resources>

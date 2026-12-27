@@ -12,6 +12,7 @@ internal class AndroidBridge(
     private val storage: StorageManager,
     private val database: DatabaseManager,
     private val downloads: Downloads,
+    private val requestPermission: (String, (Boolean) -> Unit) -> Unit,
 ) {
     // SQLite transactions are thread-bound. Keep every request, including
     // navigation cleanup, on this worker and reply on the WebView thread.
@@ -36,6 +37,16 @@ internal class AndroidBridge(
                 try {
                     val request = JSONObject(data)
                     response.put("id", request.getLong("id"))
+                    if (request.getString("method") == "requestPermission") {
+                        val name = request.getJSONArray("args").getString(0)
+                        main.post {
+                            if (closed || document != generation) return@post
+                            requestPermission(name) { granted ->
+                                respond(response.put("result", granted.toString()))
+                            }
+                        }
+                        return@execute
+                    }
                     response.put("result", dispatch(request))
                 } catch (error: Exception) {
                     response.put("error", error.message ?: "Native request failed")

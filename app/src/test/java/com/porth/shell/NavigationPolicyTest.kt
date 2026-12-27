@@ -10,6 +10,12 @@ class NavigationPolicyTest {
     private val dev = NavigationPolicy("http://192.168.1.2:5173")
 
     @Test
+    fun nonDefaultAssetPortIsDenied() {
+        assertFalse(dev.isAllowedNavigation(URI("https://appassets.androidplatform.net:8080/")))
+        assertTrue("http://192.168.1.2:5173" in dev.origins)
+    }
+
+    @Test
     fun assetOriginOverHttpsIsAllowed() {
         assertTrue(
             dev.isAllowedNavigation(URI("https://appassets.androidplatform.net/index.html")),

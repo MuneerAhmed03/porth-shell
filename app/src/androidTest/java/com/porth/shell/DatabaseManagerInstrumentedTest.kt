@@ -350,4 +350,21 @@ class DatabaseManagerInstrumentedTest {
         assertEquals("INVALID_PARAMETER", JSONObject(manager.batch(batch)).getString("code"))
         assertEquals("[]", manager.query("SELECT id FROM typed_values", null, "all"))
     }
+
+    @Test
+    fun navigationRejectsLateStatementsAndKeepsCommittedBatch() {
+        val session = DatabaseSession(manager)
+        val insert = "INSERT INTO typed_values(label) VALUES ('accepted')"
+        manager.batch(JSONArray().put(JSONObject().put("sql", insert)))
+        session.query("BEGIN IMMEDIATE", null, "exec", false, "old")
+        session.query(insert, null, "exec", false, "old")
+        session.reset()
+        val late = session.query(insert, null, "exec", false, "old")
+        assertEquals("CLOSED", JSONObject(late).getString("code"))
+        session.query("begin ", null, "run", true, "new")
+        session.reset("old")
+        session.query(insert, null, "run", true, "new")
+        session.query("commit", null, "run", true, "new")
+        assertEquals(2, JSONArray(manager.query("SELECT * FROM typed_values", null, "all")).length())
+    }
 }

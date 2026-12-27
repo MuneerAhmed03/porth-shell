@@ -93,9 +93,8 @@ main() {
   keystore_alias="$(json_read '.keystore.alias')"
   webview_debug="$(jq -r '.webViewDebug // false' "$METADATA_PATH")"
   dev_url="$(jq -r '.devUrl // ""' "$METADATA_PATH")"
-  local keystore_password key_password
-  keystore_password="$(json_read '.keystore.storePassword')"
-  key_password="$(json_read '.keystore.keyPassword')"
+  [[ "$keystore_path" =~ ^release\.(p12|jks|pfx)$ ]] || err "Invalid signing format."
+  [[ "$version_name" =~ ^[a-zA-Z0-9.+_-]+$ ]] || err "Invalid versionName."
 
   [[ "$version_code" =~ ^[0-9]+$ ]] || err "versionCode must be a positive integer."
   (( version_code > 0 )) || err "versionCode must be > 0."
@@ -111,14 +110,11 @@ main() {
     err "devUrl must be an http(s) URL."
   fi
 
-  if [[ "$keystore_path" != /* ]]; then
-    keystore_path="${INPUT_DIR}/${keystore_path}"
-  fi
-  require_file "$keystore_path"
-
-  local build_root shell_dir
+  local shell_dir
   build_root="$(mktemp -d /tmp/porth-shell-build.XXXXXX)"
-  trap 'if [ -n "${build_root:-}" ]; then rm -rf "$build_root"; fi' EXIT
+  trap 'rm -rf "$build_root"' EXIT
+  keystore_path="${build_root}/${keystore_path}"
+
   shell_dir="${build_root}/porth-shell"
   cp -R "${SHELL_TEMPLATE_DIR}" "$shell_dir"
 
@@ -151,7 +147,18 @@ EOF
   mkdir -p "${shell_dir}/app/src/main/assets"
   find "${shell_dir}/app/src/main/assets" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
   cp -R "${WEB_DIST_DIR}/." "${shell_dir}/app/src/main/assets/"
+  rm -f "${shell_dir}/app/src/main/assets/porth-config.json"
   if [[ -n "$dev_url" ]]; then
+    if [[ "$dev_url" =~ ^http://([a-zA-Z0-9.-]+)(:[0-9]+)?/?$ ]]; then
+      cat > "${shell_dir}/app/src/main/res/xml/network_security_config.xml" <<EOF
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false" />
+  <domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">${BASH_REMATCH[1]}</domain></domain-config>
+</network-security-config>
+EOF
+    elif [[ "$dev_url" != https://* ]]; then
+      err "Invalid development origin"
+    fi
     jq -n --arg devUrl "$dev_url" '{ devUrl: $devUrl }' \
       > "${shell_dir}/app/src/main/assets/porth-config.json"
   fi
@@ -160,7 +167,7 @@ EOF
 
   (
     cd "$shell_dir"
-    ./gradlew --no-daemon clean :app:assembleRelease >/tmp/porth-gradle-build.log 2>&1 || {
+    ./gradlew --no-daemon clean :app:assembleRelease </dev/null >/tmp/porth-gradle-build.log 2>&1 || {
       cat /tmp/porth-gradle-build.log >&2
       err "Gradle build failed."
     }
@@ -182,12 +189,24 @@ EOF
     *.jks|*.JKS) ks_type="JKS" ;;
   esac
 
+  # Consume secrets only after Gradle finishes. Never include them in the
+  # mounted project, build metadata, environment or process arguments.
+  # Scope the private umask to the secret files. On Docker Desktop the
+  # bind-mounted APK belongs to the host user and must remain readable by
+  # the container's verification process.
+  (
+    umask 077
+    IFS= read -r signing || err "Signing input missing. Update porth-cli."
+    jq -er '.data' <<< "$signing" | base64 -d > "$keystore_path"
+    jq -er '.storePassword' <<< "$signing" > "$build_root/store.pass"
+    jq -er '.keyPassword' <<< "$signing" > "$build_root/key.pass"
+  )
   apksigner sign \
     --ks "$keystore_path" \
     ${ks_type:+--ks-type "$ks_type"} \
     --ks-key-alias "$keystore_alias" \
-    --ks-pass "pass:${keystore_password}" \
-    --key-pass "pass:${key_password}" \
+    --ks-pass "file:$build_root/store.pass" \
+    --key-pass "file:$build_root/key.pass" \
     --out "$final_apk" \
     "$aligned_apk"
 

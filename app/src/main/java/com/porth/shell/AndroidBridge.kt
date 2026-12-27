@@ -2,7 +2,9 @@ package com.porth.shell
 
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -15,14 +17,20 @@ internal class AndroidBridge(
     // navigation cleanup, on this worker and reply on the WebView thread.
     private val worker = Executors.newSingleThreadExecutor()
 
+    private val session = DatabaseSession(database)
+    private val main = Handler(Looper.getMainLooper())
+    private var generation = 0L
+    private var closed = false
+
     fun attach(view: WebView, policy: NavigationPolicy) {
-        check(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            "Update Android System WebView to enable Porth."
-        }
         WebViewCompat.addWebMessageListener(view, "PorthNative", policy.origins) {
             _, message, origin, mainFrame, reply ->
-            if (!mainFrame || origin.toString().trimEnd('/') !in policy.origins) return@addWebMessageListener
+            if (closed || !mainFrame || origin.toString().trimEnd('/') !in policy.origins) return@addWebMessageListener
             val data = message.data ?: return@addWebMessageListener
+            val document = generation
+            fun respond(response: JSONObject) {
+                if (!closed && document == generation) reply.postMessage(response.toString())
+            }
             worker.execute {
                 val response = JSONObject()
                 try {
@@ -32,7 +40,7 @@ internal class AndroidBridge(
                 } catch (error: Exception) {
                     response.put("error", error.message ?: "Native request failed")
                 }
-                view.post { reply.postMessage(response.toString()) }
+                main.post { respond(response) }
             }
         }
     }
@@ -47,16 +55,30 @@ internal class AndroidBridge(
             "storageDelete" -> storage.delete(arg(0))
             "storageClear" -> storage.clear()
             "storageKeys" -> storage.keys()
-            "dbQuery" -> database.query(arg(0), params(), arg(2))
-            "dbQueryRaw" -> database.queryRaw(arg(0), params(), arg(2))
+            "dbQuery", "dbQueryRaw" -> session.query(
+                arg(0), params(), arg(2), request.getString("method") == "dbQueryRaw",
+                if (args.isNull(3)) null else arg(3),
+            )
+            "dbBatch" -> database.batch(JSONArray(arg(0)))
+            "dbAbort" -> {
+                session.reset(arg(0))
+                "ok"
+            }
             "saveBlob" -> downloads.saveBlob(arg(0), arg(1))
             else -> error("Unknown native method")
         }
     }
 
-    fun reset() = worker.execute { database.resetTransaction() }
+    fun reset() {
+        if (closed) return
+        generation++
+        worker.execute { session.reset() }
+    }
 
     fun close() {
+        if (closed) return
+        closed = true
+        // Drain already accepted batches before closing the SQLite connection.
         worker.execute { database.close() }
         worker.shutdown()
     }

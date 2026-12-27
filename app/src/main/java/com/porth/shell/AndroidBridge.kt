@@ -39,9 +39,10 @@ internal class AndroidBridge(
                     response.put("id", request.getLong("id"))
                     if (request.getString("method") == "requestPermission") {
                         val name = request.getJSONArray("args").getString(0)
-                        view.post {
+                        main.post {
+                            if (closed || document != generation) return@post
                             requestPermission(name) { granted ->
-                                reply.postMessage(response.put("result", granted.toString()).toString())
+                                respond(response.put("result", granted.toString()))
                             }
                         }
                         return@execute

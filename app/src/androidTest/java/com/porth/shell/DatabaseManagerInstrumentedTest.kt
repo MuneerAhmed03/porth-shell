@@ -38,6 +38,7 @@ class DatabaseManagerInstrumentedTest {
 
     @After
     fun tearDown() {
+        manager.close()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("porth.db")
     }
@@ -313,5 +314,40 @@ class DatabaseManagerInstrumentedTest {
 
         val arrayError = JSONObject(manager.query("SELECT ?", "[[1]]", "all")).getString("error")
         assertTrue(arrayError.contains("Unsupported SQL parameter type at index 0"))
+    }
+
+    @Test
+    fun transactionsPreserveTypedValuesAndEnforceReferences() {
+        manager.query("CREATE TABLE child(parent INTEGER REFERENCES typed_values(id))", null, "exec")
+        val failure = JSONObject(manager.query("INSERT INTO child VALUES (9)", null, "insert"))
+        assertEquals("CONSTRAINT", failure.getString("code"))
+        manager.query("BEGIN IMMEDIATE", null, "exec")
+        val params = """[{"integer":"9223372036854775807"},{"blob":"AP8="}]"""
+        manager.query("INSERT INTO typed_values(id,optional) VALUES (?,?)", params, "insert")
+        val row = JSONArray(manager.query("SELECT id, optional FROM typed_values", null, "all")).getJSONObject(0)
+        assertEquals("9223372036854775807", row.getJSONObject("id").getString("integer"))
+        assertEquals("AP8=", row.getJSONObject("optional").getString("blob"))
+        manager.resetTransaction()
+        assertEquals("[]", manager.query("SELECT * FROM typed_values", null, "all"))
+    }
+
+    @Test
+    fun batchReturnsRowsAndRollsBackAsAUnit() {
+        val insert = JSONObject().put("sql", "INSERT INTO typed_values(id) VALUES (7)")
+        val read = JSONObject().put("sql", "SELECT id FROM typed_values").put("method", "get")
+        val failed = manager.batch(JSONArray().put(insert).put(insert))
+        assertEquals("CONSTRAINT", JSONObject(failed).getString("code"))
+        assertEquals("[]", manager.query("SELECT * FROM typed_values", null, "all"))
+        val rows = JSONArray(manager.batch(JSONArray().put(insert).put(read)))
+        assertEquals(7, rows.getJSONObject(1).getJSONArray("rows").getInt(0))
+        manager.resetTransaction()
+        assertEquals(1, JSONArray(manager.query("SELECT id FROM typed_values", null, "all")).length())
+    }
+
+    @Test
+    fun batchDoesNotAllowAnEarlyCommit() {
+        val batch = JSONArray("""[{"sql":"INSERT INTO typed_values(id) VALUES (8)"},{"sql":"COMMIT"}]""")
+        assertEquals("INVALID_PARAMETER", JSONObject(manager.batch(batch)).getString("code"))
+        assertEquals("[]", manager.query("SELECT id FROM typed_values", null, "all"))
     }
 }
